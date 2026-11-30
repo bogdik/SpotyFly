@@ -4,6 +4,8 @@
 #   ZIG=/path/to/zig ./build.sh pack [ARCH…]     -> dist/spotyfly-<version>-<arch>.tar.gz + SHA256SUMS
 # ARCH: armv7 (32-bit userland — every speaker tested so far), aarch64; both by
 # default.  zig 0.13+ and python3, any host OS.
+#   LIBPULSE=/path/libpulse.so.0  apulse for Soloist with the defer-event fix
+#                                 (docs/apulse-defer-leak.md) -> out/common/
 #
 # Our programs are static and per architecture: out/<arch>/.  Two files are
 # the same for every speaker (out/common/): the time shim, which is loaded into
@@ -60,6 +62,15 @@ with wave.open(sys.argv[1], "wb") as w:
     w.setnchannels(1); w.setsampwidth(2); w.setframerate(8000)
     w.writeframes(b"\0\0" * 8000 * 60)
 EOF
+# apulse with src/apulse-defer-free.patch: built with spotiya's recipe (glibc
+# cross gcc, not zig), so it comes in ready-made; without it the installer
+# keeps the runtime's leaking one.
+rm -f out/common/libpulse.so.0
+if [ -n "${LIBPULSE:-}" ]; then
+    head -c 20 "$LIBPULSE" | od -An -tx1 | tr -d ' \n' | grep -q '^7f454c46010101.\{18\}0300280' \
+        || { echo "LIBPULSE: not an ARM32 shared object: $LIBPULSE" >&2; exit 1; }
+    cp "$LIBPULSE" out/common/libpulse.so.0
+fi
 echo "built out/common: $(ls out/common | tr '\n' ' ')"
 
 [ "$PACK" = 1 ] || exit 0

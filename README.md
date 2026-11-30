@@ -97,7 +97,9 @@ monitor-server :28088 — веб-страница: что играет, очер
 1. проверяет колонку: root, модель, архитектуру, место, Entware `curl`;
 2. скачивает **Soloist** прямо у Spotify и **рантайм совместимости** (glibc 2.38 и
    apulse из релиза [spotiya](https://github.com/klockky/spotiya) v0.10.1, сверка
-   SHA-256); в бинаре Soloist меняется только путь к загрузчику;
+   SHA-256); в бинаре Soloist меняется только путь к загрузчику; apulse из рантайма
+   заменяется исправленным из пакета — штатный теряет память, и через несколько
+   часов игры колонка начинает тормозить (`docs/apulse-defer-leak.md`);
 3. сохраняет на компьютер в `backups/` всё, что будет изменено (в `quasar.cfg` —
    секреты устройства, не выкладывайте его);
 4. кладёт файлы в `/data/opt/spotify-connect` и `/data/opt/solo`, автозапуск — в
@@ -133,7 +135,9 @@ ZIG=/path/to/zig ./build.sh pack             # пакеты в dist/ + SHA256SUM
 Наши программы статические, своя сборка на каждую архитектуру. ARMv7 собирается
 под базовый ARMv7-A, поэтому идёт и на старых 32-битных процессорах, и на 64-битных
 в 32-битном режиме. Сам Soloist для ARM у Spotify есть только в сборке arm32,
-поэтому шим к нему (`libspotiya-time-shim.so`) один на все пакеты.
+поэтому шим к нему (`libspotiya-time-shim.so`) один на все пакеты. Исправленный
+apulse (`libpulse.so.0`) собирается по рецепту spotiya, не zig'ом, и передаётся
+сборке готовым: `LIBPULSE=… ./build.sh pack` (`docs/apulse-defer-leak.md`).
 
 ## Как пользоваться
 
@@ -167,7 +171,8 @@ ZIG=/path/to/zig ./build.sh pack             # пакеты в dist/ + SHA256SUM
 ## Что где
 
 ```
-src/        alice-voice-proxy.c, monitor-server.c, quasar-ws-relay.c, time64-shim.*
+src/        alice-voice-proxy.c, monitor-server.c, quasar-ws-relay.c, time64-shim.*,
+            apulse-defer-free.patch
 station/    скрипты → /data/opt/spotify-connect/ (поиск, радио, сторож, монитор …)
 solo/       обвязка Soloist → /data/opt/solo/ (из spotiya, MIT; см. THIRD_PARTY/)
 init.d/     автозапуск → /etc/init.d/
@@ -180,5 +185,6 @@ installer.sh, uninstaller.sh, tools/spotyfly-helper.py   установка и �
 
 MIT — см. `LICENSE`. Файлы в `solo/` основаны на
 [spotiya](https://github.com/klockky/spotiya) (MIT, © klockky) — см.
-`THIRD_PARTY/spotiya-LICENSE`. Soloist, прошивка и конфиги производителя в репозиторий
-не входят.
+`THIRD_PARTY/spotiya-LICENSE`. `libpulse.so.0` в пакетах — [apulse](https://github.com/i-rinat/apulse)
+(MIT) с патчами spotiya и `src/apulse-defer-free.patch` — см. `THIRD_PARTY/apulse-LICENSE`.
+Soloist, прошивка и конфиги производителя в репозиторий не входят.

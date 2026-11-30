@@ -1,0 +1,41 @@
+diff -ru a/src/apulse-context.c b/src/apulse-context.c
+--- a/src/apulse-context.c	2026-11-30 01:57:59.890205369 +0300
++++ b/src/apulse-context.c	2026-11-30 01:58:15.553341341 +0300
+@@ -49,6 +49,7 @@
+                           void *userdata)
+ {
+     pa_context *c = userdata;
++    api->defer_free(de);
+     pai_context_set_state(c, c->new_state);
+     pa_context_unref(c);
+ }
+diff -ru a/src/apulse-operation.c b/src/apulse-operation.c
+--- a/src/apulse-operation.c	2026-11-30 01:57:59.889850911 +0300
++++ b/src/apulse-operation.c	2026-11-30 01:58:15.552892603 +0300
+@@ -29,6 +29,7 @@
+ deh_perform_operation(pa_mainloop_api *api, pa_defer_event *de, void *userdata)
+ {
+     pa_operation *op = userdata;
++    api->defer_free(de);  // one-shot: the loop already dequeued it, nobody else frees it
+     if (op->state != PA_OPERATION_CANCELLED)
+         op->handler(op);
+     else
+diff -ru a/src/apulse-stream.c b/src/apulse-stream.c
+--- a/src/apulse-stream.c	2026-11-30 01:57:59.889460965 +0300
++++ b/src/apulse-stream.c	2026-11-30 01:58:15.553772747 +0300
+@@ -36,6 +36,7 @@
+                          void *userdata)
+ {
+     pa_stream *s = userdata;
++    api->defer_free(de);
+     if (s->state_cb)
+         s->state_cb(s, s->state_cb_userdata);
+     pa_stream_unref(s);
+@@ -46,6 +47,7 @@
+                                     void *userdata)
+ {
+     pa_stream *s = userdata;
++    api->defer_free(de);
+ 
+     if (s->direction == PA_STREAM_PLAYBACK) {
+         size_t writable_size = pa_stream_writable_size(s);

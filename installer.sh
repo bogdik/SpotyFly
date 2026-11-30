@@ -113,6 +113,8 @@ else
 fi
 for f in alice-voice-proxy monitor-server quasar-ws-relay; do [ -x "$BIN/$f" ] || die "в $BIN нет $f"; done
 for f in libspotiya-time-shim.so silence.wav; do [ -e "$COM/$f" ] || die "в $COM нет $f"; done
+# apulse с исправленной утечкой (docs/apulse-defer-leak.md): ставится поверх рантайма
+PULSE=""; [ -e "$COM/libpulse.so.0" ] && PULSE=$COM/libpulse.so.0
 need_solo=$NEWSOLO
 dev "[ -x $SOLO/soloist ] && [ -x $SOLO/ld.so ] && [ -e $SOLO/lib/libc.so.6 ]" >/dev/null || need_solo=1
 if [ "$need_solo" = 1 ]; then
@@ -129,7 +131,8 @@ want=$(du -sk "$BIN" $([ "$COM" = "$BIN" ] || echo "$COM") "$HERE/station" | awk
 BK="$HERE/backups/$(printf '%s' "$SERIAL" | tr -c 'A-Za-z0-9.-' _)-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$BK"; chmod 700 "$BK"
 cp "$WORK/quasar.cfg" "$BK/quasar.cfg"
-for f in /etc/init.d/S99spotify-connect /etc/init.d/S98zz-wsfake "$D/voice-commands.json" "$D/quasar-orig.json" "$D/.installed"; do
+for f in /etc/init.d/S99spotify-connect /etc/init.d/S98zz-wsfake "$D/voice-commands.json" "$D/quasar-orig.json" "$D/.installed" \
+         $([ -n "$PULSE" ] && echo "$SOLO/lib/libpulse.so.0"); do
     get "$f" "$BK/$(basename "$f")"
 done
 cp "$BK/quasar-orig.json" "$WORK/orig.json" 2>/dev/null || echo '{}' >"$WORK/orig.json"
@@ -140,6 +143,8 @@ say ""
 say "Будет сделано (версия $VERSION):"
 say "  • остановлен наш стек (если стоит), файлы — в $D и $SOLO"
 [ "$need_solo" = 1 ] && say "  • Soloist и рантайм — свежие, с серверов Spotify / релиза spotiya"
+if [ -n "$PULSE" ]; then say "  • apulse (libpulse.so.0) — исправленный, из пакета"
+else say "  ВНИМАНИЕ: в пакете нет исправленного libpulse.so.0 — останется apulse рантайма с утечкой памяти (docs/apulse-defer-leak.md)"; fi
 [ "$cfgstate" = patched ] || say "  • quasar.cfg: 6 значений (родной плеер → тишина, медиасервис → релей)"
 say "  • автозапуск: /etc/init.d/S99spotify-connect, S98zz-wsfake"
 [ "$REBOOT" = 1 ] && say "  • перезагрузка колонки"
@@ -187,6 +192,7 @@ if [ "$need_solo" = 1 ]; then
         put "$WORK/solo/$f" "$SOLO/$f" "$mode"
     done
 fi
+[ -z "$PULSE" ] || put "$PULSE" "$SOLO/lib/libpulse.so.0" 755
 # https для входа в Spotify: самоподписанный сертификат, делается один раз
 if ! dev "[ -s $D/monitor/tls.pem ]" >/dev/null; then
     if command -v openssl >/dev/null; then
@@ -201,6 +207,7 @@ fi
 if [ -s "$BK/.installed" ] && [ "$DRY" = 0 ]; then
     sed -n 's/^file //p' "$BK/.installed" | while read -r old; do
         grep -qxF "$old" "$WORK/manifest" && continue
+        [ "$old" = "$SOLO/lib/libpulse.so.0" ] && continue     # он же и в рантайме: не удалять
         case "$old" in /*) p=$old ;; *) p=$D/$old ;; esac
         case "$p" in "$D"/*|"$SOLO"/*) dev "rm -f '$p'" >/dev/null || true ;; esac
     done
