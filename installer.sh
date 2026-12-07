@@ -87,7 +87,9 @@ case " $TESTED " in *" $model "*) ;; *)
     [ "$FORCE" = 1 ] || die "на модели «$model» проект не проверялся; если готовы рискнуть — --force"
     say "ВНИМАНИЕ: модель «$model» не проверялась (--force)" ;;
 esac
-[ "$cfgstate" != unknown-layout ] || die "в quasar.cfg нет нужных ключей — прошивка другая, правка небезопасна"
+[ "$cfgstate" != unknown-layout ] || die "в quasar.cfg нет нужных ключей — прошивка другая, правка небезопасна.
+  Не найдены: $(printf '%s\n' "$info" | sed -n 's/^missing: //p')
+  Где они на вашей прошивке, поможет понять issue на GitHub (без самого quasar.cfg: в нём секреты)"
 dev '[ -x /opt/bin/curl ]' >/dev/null || die "нет /opt/bin/curl — поставьте Entware и в нём curl (opkg install curl)"
 dev '[ -x /usr/bin/socat ]' >/dev/null || say "ВНИМАНИЕ: нет /usr/bin/socat — не будет https-страницы для входа в Spotify"
 dev "[ -e $D/bin/spotiya ] || [ -e $D/spotiya ]" >/dev/null && \

@@ -8,7 +8,9 @@
   cfg-patch IN OUT ORIG    quasar.cfg: the stock music players play local silence,
                      mediad talks to the local relay; the replaced values -> ORIG
   cfg-unpatch IN OUT ORIG  put the ORIG values back
-  cfg-info IN        print deviceType and whether the patch is in place
+  cfg-info IN        print deviceType and whether the patch is in place; with an
+                     unknown layout, a second line "missing: …" names the keys
+                     not found
   elf FILE           print the ELF class/arch of FILE (from `od` output on stdin
                      when FILE is "-": the first 20 bytes as hex)
 
@@ -208,6 +210,8 @@ def cfg_info(src):
     state = 'patched' if all(ours) else ('unknown-layout' if not all(known) else
                                         ('partly' if any(ours) else 'stock'))
     print('deviceType=%s patch=%s' % (dev or '?', state))
+    if state == 'unknown-layout':
+        print('missing: ' + ', '.join('/'.join(p) for (p, _), k in zip(PATCH, known) if not k))
 
 
 def elf(hexbytes):
