@@ -6,11 +6,14 @@
   compat DIR         download the Soloist compatibility runtime (glibc 2.38 armhf,
                      apulse) published by spotiya, checked against a pinned SHA-256
   cfg-patch IN OUT ORIG    quasar.cfg: the stock music players play local silence,
-                     mediad talks to the local relay; the replaced values -> ORIG
+                     mediad talks to the local relay; the replaced values -> ORIG.
+                     Which players those are depends on the firmware layout
+                     (Lite: RADIO/TRACK* including TRACK:DBUF, Mini: MP3,
+                     Mini 2: RADIO/TRACK* with TRACK:TMS instead of TRACK:DBUF)
   cfg-unpatch IN OUT ORIG  put the ORIG values back
-  cfg-info IN        print deviceType and whether the patch is in place; with an
-                     unknown layout, a second line "missing: …" names the keys
-                     not found
+  cfg-info IN        print deviceType, layout, value count and whether the patch
+                     is in place; with an unknown layout, a "missing: …" line
+                     names the keys not found
   elf FILE           print the ELF class/arch of FILE (from `od` output on stdin
                      when FILE is "-": the first 20 bytes as hex)
 
@@ -33,15 +36,37 @@ SOLO_DIR = '/data/opt/solo'
 SILENCE = ('filesrc location=/data/opt/spotify-connect/silence.wav ! decodebin ! '
            'audioconvert ! audioresample ! fakesink sync=true')
 RELAY_URL = 'ws://127.0.0.1:9/quasar/websocket'
-# (path in quasar.cfg, our value)
-PATCH = [
-    (('audioclient', 'controller', 'playbackParams', 'RADIO', 'gstPipeline'), SILENCE),
-    (('audioclient', 'controller', 'playbackParams', 'TRACK', 'gstPipeline'), SILENCE),
-    (('audioclient', 'controller', 'playbackParams', 'TRACK:CACHE', 'gstPipeline'), SILENCE),
-    (('audioclient', 'controller', 'playbackParams', 'TRACK:DBUF', 'gstPipeline'), SILENCE),
+# Network-music pipelines differ by firmware. Local files (AUDIO_FILE, soundd)
+# and calls (PCM_STREAM, calld) are not music and stay as they are.
+#   lite   Lite: RADIO and TRACK*, including TRACK:DBUF
+#   mini   Mini: the MP3 mode (souphttpsrc), there is no TRACK/RADIO
+#   mini2  Mini 2: same as Lite, but TRACK:TMS instead of TRACK:DBUF
+# mediad's pipeline and apiUrl are the same on all three.  The models are
+# matched by deviceType (the firmware's own identifiers below); an unknown
+# deviceType gets the one layout whose keys are all present, if exactly one.
+MODELS_MINI = ('yandexmini',)
+MODELS_MINI2 = ('yandexmini_2',)
+LAYOUTS = (
+    ('lite', ('plum',), (
+        ('audioclient', 'controller', 'playbackParams', 'RADIO', 'gstPipeline'),
+        ('audioclient', 'controller', 'playbackParams', 'TRACK', 'gstPipeline'),
+        ('audioclient', 'controller', 'playbackParams', 'TRACK:CACHE', 'gstPipeline'),
+        ('audioclient', 'controller', 'playbackParams', 'TRACK:DBUF', 'gstPipeline'),
+    )),
+    ('mini', MODELS_MINI, (
+        ('audioclient', 'controller', 'playbackParams', 'MP3', 'gstPipeline'),
+    )),
+    ('mini2', MODELS_MINI2, (
+        ('audioclient', 'controller', 'playbackParams', 'RADIO', 'gstPipeline'),
+        ('audioclient', 'controller', 'playbackParams', 'TRACK', 'gstPipeline'),
+        ('audioclient', 'controller', 'playbackParams', 'TRACK:CACHE', 'gstPipeline'),
+        ('audioclient', 'controller', 'playbackParams', 'TRACK:TMS', 'gstPipeline'),
+    )),
+)
+COMMON = (
     (('mediad', 'playbackParams', 'gstPipeline'), SILENCE),
     (('mediad', 'apiUrl'), RELAY_URL),
-]
+)
 LIMIT = 64 * 1024 * 1024
 
 
@@ -150,16 +175,47 @@ def node(cfg, path):
     return cur if isinstance(cur, dict) and path[-1] in cur else None
 
 
+def music_patch(music):
+    return tuple((path, SILENCE) for path in music) + COMMON
+
+
+def resolve_layout(cfg):
+    """Return (name, patch, missing). patch is None when the layout is unsafe."""
+    dev = device_type(cfg)
+    chosen = None
+    for name, models, music in LAYOUTS:
+        if dev in models:
+            chosen = (name, music)
+            break
+    if chosen is None:
+        hits = []
+        for name, _models, music in LAYOUTS:
+            patch = music_patch(music)
+            if all(node(cfg, path) is not None for path, _value in patch):
+                hits.append((name, music))
+        if len(hits) == 1:
+            chosen = hits[0]
+    if chosen is None:
+        return None, None, ['no layout for deviceType=%s' % (dev or '?')]
+    name, music = chosen
+    patch = music_patch(music)
+    missing = ['/'.join(path) for path, _value in patch if node(cfg, path) is None]
+    if missing:
+        return name, None, missing
+    return name, patch, []
+
+
 def cfg_patch(src, dst, orig):
     cfg = load_cfg(src)
-    missing = ['/'.join(p) for p, _ in PATCH if node(cfg, p) is None]
-    if missing:
-        die('unknown quasar.cfg layout, missing: ' + ', '.join(missing))
+    name, patch, missing = resolve_layout(cfg)
+    if patch is None:
+        die('unknown quasar.cfg layout%s, missing: %s' % (
+            (' ' + name) if name else '', ', '.join(missing)))
     saved = {}
     if os.path.exists(orig):
         with open(orig) as f:
             saved = json.load(f)
-    for path, value in PATCH:
+    for path, value in patch:
         n = node(cfg, path)
         key = '/'.join(path)
         if n[path[-1]] != value and key not in saved:
@@ -168,7 +224,7 @@ def cfg_patch(src, dst, orig):
     with open(orig, 'w') as f:
         json.dump(saved, f, indent=2, ensure_ascii=False)
     save_cfg(cfg, dst)
-    print('patched: %d values (%d originals known)' % (len(PATCH), len(saved)))
+    print('patched: %d values (%d originals known)' % (len(patch), len(saved)))
 
 
 def device_type(cfg):
@@ -186,8 +242,12 @@ def cfg_unpatch(src, dst, orig):
     if os.path.exists(orig):
         with open(orig) as f:
             saved = json.load(f)
+    name, patch, missing = resolve_layout(cfg)
+    if patch is None:
+        die('unknown quasar.cfg layout%s, missing: %s' % (
+            (' ' + name) if name else '', ', '.join(missing)))
     done = 0
-    for path, value in PATCH:
+    for path, value in patch:
         key = '/'.join(path)
         n = node(cfg, path)
         if n is None or key not in saved:
@@ -196,7 +256,7 @@ def cfg_unpatch(src, dst, orig):
             n[path[-1]] = saved[key]
             done += 1
     save_cfg(cfg, dst)
-    left = [('/'.join(p)) for p, v in PATCH if node(cfg, p) is not None and node(cfg, p)[p[-1]] == v]
+    left = [('/'.join(p)) for p, v in patch if node(cfg, p) is not None and node(cfg, p)[p[-1]] == v]
     print('restored: %d values' % done)
     if left:
         print('still ours (no original known): ' + ', '.join(left))
@@ -205,13 +265,18 @@ def cfg_unpatch(src, dst, orig):
 def cfg_info(src):
     cfg = load_cfg(src)
     dev = device_type(cfg)
-    known = [node(cfg, p) is not None for p, _ in PATCH]
-    ours = [node(cfg, p) is not None and node(cfg, p)[p[-1]] == v for p, v in PATCH]
-    state = 'patched' if all(ours) else ('unknown-layout' if not all(known) else
-                                        ('partly' if any(ours) else 'stock'))
+    name, patch, missing = resolve_layout(cfg)
+    if patch is None:
+        print('deviceType=%s patch=unknown-layout' % (dev or '?'))
+        if name:
+            print('layout=%s' % name)
+        print('missing: ' + ', '.join(missing))
+        return
+    ours = [node(cfg, p) is not None and node(cfg, p)[p[-1]] == v for p, v in patch]
+    state = 'patched' if all(ours) else ('partly' if any(ours) else 'stock')
     print('deviceType=%s patch=%s' % (dev or '?', state))
-    if state == 'unknown-layout':
-        print('missing: ' + ', '.join('/'.join(p) for (p, _), k in zip(PATCH, known) if not k))
+    print('layout=%s' % name)
+    print('values=%d' % len(patch))
 
 
 def elf(hexbytes):

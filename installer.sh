@@ -13,8 +13,10 @@
 #
 # Что делает: кладёт наш стек в /data/opt/spotify-connect, Soloist (скачивается
 # у Spotify) и его рантайм — в /data/opt/solo, автозапуск — в /etc/init.d, и
-# правит в quasar.cfg шесть значений (родной музыкальный плеер играет тишину,
-# медиасервис ходит через локальный релей). Перед правкой всё, что меняется,
+# правит в quasar.cfg значения раскладки этой модели (родной музыкальный плеер
+# играет тишину, медиасервис ходит через локальный релей: на Лайте это RADIO и
+# TRACK* с TRACK:DBUF, на Мини 2 то же с TRACK:TMS, на Мини 1 — MP3, плюс
+# mediad). Перед правкой всё, что меняется,
 # копируется на ПК в backups/. Повторный запуск = обновление: настройки, ключи,
 # история и свои голосовые команды сохраняются.
 set -eu
@@ -23,7 +25,7 @@ HELPER="python3 -I $HERE/tools/spotyfly-helper.py"
 D=/data/opt/spotify-connect
 SOLO=/data/opt/solo
 CFG=/system/vendor/quasar/quasar.cfg
-TESTED="plum"                     # deviceType моделей, где проект проверен (armv7, ядро 4.9)
+TESTED="plum yandexmini yandexmini_2"   # deviceType: Лайт, Мини 1, Мини 2 (раскладки в spotyfly-helper.py)
 VERSION=$(cat "$HERE/VERSION" 2>/dev/null || echo dev)
 
 SERIAL=""; DRY=0; YES=0; FORCE=0; NEWSOLO=0; REBOOT=1
@@ -48,7 +50,7 @@ command -v python3 >/dev/null || die "нужен python3"
 
 # --- колонка -----------------------------------------------------------------
 if [ -n "$SERIAL" ]; then
-    case "$SERIAL" in *:*) ;; *) SERIAL="$SERIAL:5555" ;; esac
+    case "$SERIAL" in *:*) ;; *.*.*) SERIAL="$SERIAL:5555" ;; esac
     adb connect "$SERIAL" >/dev/null 2>&1 || true
 else
     SERIAL=$(adb devices | awk 'NR>1 && $2=="device" {print $1}')
@@ -57,7 +59,9 @@ fi
 A="adb -s $SERIAL"
 # dev CMD — выполнить на колонке; код возврата передаётся и со старым adbd
 dev() {
-    out=$($A shell "$1; echo __rc=\$?" 2>&1 | tr -d '\r') || die "нет связи с колонкой $SERIAL"
+    # </dev/null: adb reads stdin, and a pipe (the soloist file list) would be
+    # swallowed by the first shell/push, so only one file of that list landed.
+    out=$($A shell "$1; echo __rc=\$?" </dev/null 2>&1 | tr -d '\r') || die "нет связи с колонкой $SERIAL"
     rc=$(printf '%s\n' "$out" | sed -n 's/^__rc=//p' | tail -1)
     printf '%s\n' "$out" | sed '/^__rc=/d'
     return "${rc:-1}"
@@ -66,19 +70,21 @@ dev() {
 act() { if [ "$DRY" = 1 ]; then say "  [dry-run] $1"; else dev "$1" >/dev/null || die "не удалось: $1"; fi; }
 push() { # local remote — через временное имя и mv: работающий бинарь не ломается
     if [ "$DRY" = 1 ]; then say "  [dry-run] push $(basename "$1") -> $2"; return 0; fi
-    $A push "$1" "$2.new" >/dev/null 2>&1 || die "adb push $1"
+    $A push "$1" "$2.new" </dev/null >/dev/null 2>&1 || die "adb push $1"
     dev "mv -f '$2.new' '$2'" >/dev/null || die "mv $2"
 }
 
 [ "$(dev 'id -u' | tail -1)" = 0 ] || die "нужен root-доступ по adb"
-get() { rm -f "$2"; $A pull "$1" "$2" >/dev/null 2>&1 || rm -f "$2"; }   # remote local (binary-safe; the Station's adbd cannot stream raw output)
+get() { rm -f "$2"; $A pull "$1" "$2" </dev/null >/dev/null 2>&1 || rm -f "$2"; }   # remote local (binary-safe; the Station's adbd cannot stream raw output)
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/spotyfly-install.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 get "$CFG" "$WORK/quasar.cfg"
 [ -s "$WORK/quasar.cfg" ] || die "не читается $CFG — это та колонка?"
 info=$($HELPER cfg-info "$WORK/quasar.cfg") || die "quasar.cfg не разобрать"
-model=$(printf '%s' "$info" | sed -n 's/^deviceType=\([^ ]*\).*/\1/p')
-cfgstate=$(printf '%s' "$info" | sed -n 's/.*patch=//p')
+model=$(printf '%s\n' "$info" | sed -n 's/^deviceType=\([^ ]*\).*/\1/p')
+cfgstate=$(printf '%s\n' "$info" | sed -n 's/^deviceType=.* patch=//p')
+layout=$(printf '%s\n' "$info" | sed -n 's/^layout=//p')
+npatch=$(printf '%s\n' "$info" | sed -n 's/^values=//p')
 arch=$(dev 'od -An -tx1 -N20 /bin/busybox' | $HELPER elf -)
 kernel=$(dev 'uname -m' | tail -1)
 say "Колонка $SERIAL: модель $model, userland $arch, ядро $kernel, quasar.cfg: $cfgstate"
@@ -90,8 +96,61 @@ esac
 [ "$cfgstate" != unknown-layout ] || die "в quasar.cfg нет нужных ключей — прошивка другая, правка небезопасна.
   Не найдены: $(printf '%s\n' "$info" | sed -n 's/^missing: //p')
   Где они на вашей прошивке, поможет понять issue на GitHub (без самого quasar.cfg: в нём секреты)"
-dev '[ -x /opt/bin/curl ]' >/dev/null || die "нет /opt/bin/curl — поставьте Entware и в нём curl (opkg install curl)"
-dev '[ -x /usr/bin/socat ]' >/dev/null || say "ВНИМАНИЕ: нет /usr/bin/socat — не будет https-страницы для входа в Spotify"
+# curl и socat скрипты зовут по фиксированным путям. Если их нет, после
+# подтверждения пробуем YAM: сначала каталог v1 (Alice Homebrew →
+# nyakokitsu/yapkg), затем YAM v2. Пакет v1 кладёт бинарь со своим загрузчиком;
+# на нужный путь ставится обёртка. Здесь только проверка: до «Продолжить?» и в
+# --dry-run на колонке ничего не ставится.
+have_tool() { dev "[ -x '$1' ]" >/dev/null; }
+yam_root() { # команда, которая пишет в / (на колонке корень обычно ro); / возвращается в ro
+    dev "mount -o remount,rw / || exit 1; $1; rc=\$?; sync; mount -o remount,ro /; [ \$rc = 0 ]" >/dev/null
+}
+yam_bind() { # dest name — сделать dest исполняемым из уже поставленного пакета
+    have_tool "$1" && return 0
+    run=$(dev "find /data/quazar/yam/data/plugins/$2 /opt/yam/data/plugins/$2 /data/yam/data/plugins/$2 -name '*-run' -type f 2>/dev/null | head -n 1" || true)
+    run=$(printf '%s\n' "$run" | head -n 1 | tr -d '\r ')
+    dir=$(dirname "$1")
+    if [ -n "$run" ]; then
+        yam_root "mkdir -p '$dir' && printf '%s\n' '#!/bin/sh' 'exec $run \"\$@\"' > '$1' && chmod 755 '$1'" || return 1
+        return 0
+    fi
+    dev "[ -x /data/yam/bin/$2 ]" >/dev/null || return 1
+    yam_root "mkdir -p '$dir' && ln -sfn /data/yam/bin/$2 '$1'" || return 1
+}
+yam_v1_install() { # имя пакета в каталоге v1
+    dev "wget -q -O /dev/null -T 4 http://127.0.0.1:8088/api/yam" >/dev/null || return 1
+    dev "wget -q -O - -T 40 --post-data '{\"action\":\"install\",\"registry\":\"v1\",\"name\":\"$1\"}' --header 'Content-Type: application/json' http://127.0.0.1:8088/api/yam/jobs" >/dev/null || return 1
+    i=0
+    while [ "$i" -lt 45 ]; do
+        dev "[ -e /data/quazar/yam/data/plugins/$1 ] || [ -e /opt/yam/data/plugins/$1 ] || [ -x /data/yam/bin/$1 ]" >/dev/null && return 0
+        busy=$(dev "wget -q -O - -T 8 http://127.0.0.1:8088/api/yam | head -c 40" || true)
+        printf '%s' "$busy" | grep -q '"busy":false' && break
+        sleep 2
+        i=$((i + 1))
+    done
+    dev "[ -e /data/quazar/yam/data/plugins/$1 ] || [ -e /opt/yam/data/plugins/$1 ] || [ -x /data/yam/bin/$1 ]" >/dev/null
+}
+ensure_yam_tool() { # dest package fatal(1|0)
+    if have_tool "$1"; then return 0; fi
+    say "Нет $1 — пробую поставить $2 из YAM…"
+    yam_bind "$1" "$2" || true
+    if ! have_tool "$1"; then
+        yam_v1_install "$2" && yam_bind "$1" "$2" || say "  каталог YAM v1 не дал $2"
+    fi
+    if ! have_tool "$1" && dev "[ -x /data/yam/bin/yam-run ]" >/dev/null; then
+        say "  пробую YAM v2: $2"
+        dev "/data/yam/bin/yam-run install --yes '$2'" >/dev/null || true
+        yam_bind "$1" "$2" || true
+    fi
+    if have_tool "$1"; then say "  $2 на месте: $1"; return 0; fi
+    if [ "$3" = 1 ]; then
+        die "нет $1. Не удалось поставить $2 из YAM (каталог v1 nyakokitsu/yapkg или YAM v2). На Entware: opkg install $2"
+    fi
+    say "ВНИМАНИЕ: нет $1 — не будет https-страницы для входа в Spotify (пакет $2 есть в YAM v1, каталог nyakokitsu/yapkg)"
+}
+TOOLS=""
+have_tool /opt/bin/curl || TOOLS="curl"
+have_tool /usr/bin/socat || TOOLS="$TOOLS socat"
 dev "[ -e $D/bin/spotiya ] || [ -e $D/spotiya ]" >/dev/null && \
     die "стоит spotiya (тот же каталог и автозапуск) — сначала удалите её"
 
@@ -147,17 +206,26 @@ say "  • остановлен наш стек (если стоит), файл�
 [ "$need_solo" = 1 ] && say "  • Soloist и рантайм — свежие, с серверов Spotify / релиза spotiya"
 if [ -n "$PULSE" ]; then say "  • apulse (libpulse.so.0) — исправленный, из пакета"
 else say "  ВНИМАНИЕ: в пакете нет исправленного libpulse.so.0 — останется apulse рантайма с утечкой памяти (docs/apulse-defer-leak.md)"; fi
-[ "$cfgstate" = patched ] || say "  • quasar.cfg: 6 значений (родной плеер → тишина, медиасервис → релей)"
+[ "$cfgstate" = patched ] || say "  • quasar.cfg ($layout): $npatch значений (родной плеер → тишина, медиасервис → релей)"
 say "  • автозапуск: /etc/init.d/S99spotify-connect, S98zz-wsfake"
+[ -z "$TOOLS" ] || say "  • поставить из YAM:$TOOLS — на колонке их нет (обёртка в /opt/bin или /usr/bin, корень на запись и обратно)"
 [ "$REBOOT" = 1 ] && say "  • перезагрузка колонки"
 say "  Бэкап того, что меняется: $BK (в quasar.cfg секреты устройства — не выкладывайте)"
-[ "${known:-0}" = 6 ] || say "  ВНИМАНИЕ: исходные значения quasar.cfg известны не все ($known из 6) — удалятору понадобится бэкап"
+[ "${known:-0}" = "$npatch" ] || say "  ВНИМАНИЕ: исходные значения quasar.cfg известны не все ($known из $npatch) — удалятору понадобится бэкап"
 if [ "$DRY" = 0 ] && [ "$YES" = 0 ]; then
     printf 'Продолжить? [y/N] '; read -r ok
     case "$ok" in y|Y|д|Д|yes|да) ;; *) say "Отменено."; exit 1 ;; esac
 fi
 
 # --- остановка и файлы --------------------------------------------------------------
+if [ -n "$TOOLS" ]; then
+    if [ "$DRY" = 1 ]; then say "  [dry-run] YAM:$TOOLS"
+    else
+        ensure_yam_tool /opt/bin/curl curl 1          # без curl дальше не идём: ещё ничего не изменено
+        ensure_yam_tool /usr/bin/socat socat 0
+    fi
+fi
+
 say "Останавливаю стек…"
 if [ "$DRY" = 0 ]; then
     $A push "$HERE/station/stop.sh" /data/local/tmp/spotyfly-stop.sh >/dev/null

@@ -6,8 +6,8 @@
 #   --keep-data        оставить receiver-state (ключи, вход в Spotify, история, чёрный
 #                      список) — для переустановки
 #   --cfg-backup ФАЙЛ  вернуть quasar.cfg целиком из бэкапа установщика
-#                      (backups/…/quasar.cfg); без него возвращаются только шесть
-#                      значений, которые менял установщик
+#                      (backups/…/quasar.cfg); без него возвращаются только
+#                      значения, которые менял установщик (раскладка этой модели)
 #
 # Порядок: стек и релей останавливаются, quasar.cfg и /etc/init.d возвращаются,
 # каталоги проекта удаляются, колонка перезагружается. Удаление необратимо:
@@ -39,7 +39,7 @@ die() { printf 'ОШИБКА: %s\n' "$*" >&2; exit 1; }
 command -v adb >/dev/null || die "нужен adb"
 command -v python3 >/dev/null || die "нужен python3"
 if [ -n "$SERIAL" ]; then
-    case "$SERIAL" in *:*) ;; *) SERIAL="$SERIAL:5555" ;; esac
+    case "$SERIAL" in *:*) ;; *.*.*) SERIAL="$SERIAL:5555" ;; esac
     adb connect "$SERIAL" >/dev/null 2>&1 || true
 else
     SERIAL=$(adb devices | awk 'NR>1 && $2=="device" {print $1}')
@@ -47,7 +47,7 @@ else
 fi
 A="adb -s $SERIAL"
 dev() {
-    out=$($A shell "$1; echo __rc=\$?" 2>&1 | tr -d '\r') || die "нет связи с колонкой $SERIAL"
+    out=$($A shell "$1; echo __rc=\$?" </dev/null 2>&1 | tr -d '\r') || die "нет связи с колонкой $SERIAL"
     rc=$(printf '%s\n' "$out" | sed -n 's/^__rc=//p' | tail -1)
     printf '%s\n' "$out" | sed '/^__rc=/d'
     return "${rc:-1}"
@@ -55,7 +55,7 @@ dev() {
 act() { if [ "$DRY" = 1 ]; then say "  [dry-run] $1"; else dev "$1" >/dev/null || die "не удалось: $1"; fi; }
 
 [ "$(dev 'id -u' | tail -1)" = 0 ] || die "нужен root-доступ по adb"
-get() { rm -f "$2"; $A pull "$1" "$2" >/dev/null 2>&1 || rm -f "$2"; }   # remote local (binary-safe; the Station's adbd cannot stream raw output)
+get() { rm -f "$2"; $A pull "$1" "$2" </dev/null >/dev/null 2>&1 || rm -f "$2"; }   # remote local (binary-safe; the Station's adbd cannot stream raw output)
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/spotyfly-uninstall.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 get "$CFG" "$WORK/quasar.cfg"
@@ -64,7 +64,7 @@ get "$D/quasar-orig.json" "$WORK/orig.json"
 get "$D/.installed" "$WORK/installed"
 [ -s "$WORK/installed" ] || say "ВНИМАНИЕ: нет $D/.installed — ставили не этим установщиком; убираю то, что знаю"
 
-# quasar.cfg: из бэкапа целиком или шесть значений обратно
+# quasar.cfg: из бэкапа целиком или значения этой раскладки обратно
 if [ -n "$CFGBK" ]; then
     [ -s "$CFGBK" ] || die "нет файла $CFGBK"
     $HELPER cfg-info "$CFGBK" | grep -q 'patch=stock' || die "$CFGBK — не исходный quasar.cfg (в нём наша правка)"
@@ -97,14 +97,14 @@ fi
 
 say "Останавливаю…"
 if [ "$DRY" = 0 ]; then
-    $A push "$HERE/station/stop.sh" /data/local/tmp/spotyfly-stop.sh >/dev/null
+    $A push "$HERE/station/stop.sh" /data/local/tmp/spotyfly-stop.sh </dev/null >/dev/null
     dev "sh /data/local/tmp/spotyfly-stop.sh --all; rm -f /data/local/tmp/spotyfly-stop.sh" >/dev/null || true
 else say "  [dry-run] stop.sh --all"; fi
 
 say "Возвращаю системные файлы…"
 if [ "$before" != stock ]; then
     if [ "$DRY" = 1 ]; then say "  [dry-run] push quasar.cfg"
-    else $A push "$WORK/quasar.new" /data/local/tmp/spotyfly-quasar.cfg >/dev/null || die "adb push"; fi
+    else $A push "$WORK/quasar.new" /data/local/tmp/spotyfly-quasar.cfg </dev/null >/dev/null || die "adb push"; fi
 fi
 # our init scripts only (they name our directory); / back to read-only whatever happens
 act "mount -o remount,rw / || exit 1; ok=1; \
