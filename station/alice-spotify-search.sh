@@ -23,7 +23,7 @@ CREDS=$STATE/credentials.env
 CA=/data/opt/solo/ca-certificates.crt
 SOLO_DATA=/data/opt/spotify-connect/receiver-state/soloist/data
 RADIO=/data/opt/spotify-connect/alice-radio.sh
-MARKET=$(cat "$STATE/market" 2>/dev/null); case "$MARKET" in [A-Z][A-Z]) ;; *) MARKET=US ;; esac   # the account's country (spotify-oauth.sh market)
+MARKET=$(cat "$STATE/market" 2>/dev/null || true); case "$MARKET" in [A-Z][A-Z]) ;; *) MARKET=US ;; esac   # the account's country (spotify-oauth.sh market); missing file must not abort set -e
 LIMIT=10
 QUERY=${1:-}
 
@@ -505,6 +505,15 @@ else
     dry "track $first"
     /data/opt/solo/run.sh ctl activate -D "$SOLO_DATA" >/dev/null 2>&1 || true
     /data/opt/solo/run.sh ctl play "$first" -D "$SOLO_DATA" >/dev/null
+    # A stale-queue skip can land on this URI already paused: start it again.
+    i=0
+    while [ "$i" -lt 8 ]; do
+        st=$(/data/opt/solo/run.sh ctl now --json -D "$SOLO_DATA" 2>/dev/null | sed -n 's/.*"status":"\([a-z]*\)".*/\1/p' | head -1)
+        case "$st" in playing|buffering) break ;; esac
+        /data/opt/solo/run.sh ctl play -D "$SOLO_DATA" >/dev/null 2>&1 || true
+        i=$((i + 1))
+        usleep 250000 2>/dev/null || sleep 1
+    done
     if [ -n "${SEARCH_NOT:-}" ]; then       # the artist of THAT track, not the first result's
         main=$(spotify_request -H "Authorization: Bearer $access" \
             "https://api.spotify.com/v1/tracks/${first#spotify:track:}?market=$MARKET" 2>/dev/null | "$RADIO" main-artist)

@@ -253,8 +253,28 @@ put "$BIN/monitor-server" "$D/monitor/monitor-server" 755
 put "$COM/silence.wav" "$D/silence.wav" 644
 dev "[ -e $D/voice-commands.json ]" >/dev/null || act "cp $D/voice-commands.default.json $D/voice-commands.json"
 for f in run.sh set-key.sh; do put "$HERE/solo/$f" "$SOLO/$f" 755; done
-put "$HERE/solo/asound-spotify.conf" "$SOLO/asound-spotify.conf" 644
+# Mini 1 mixes through dmixer, not Lite's dmix_spk_plug.
+asound_conf="$HERE/solo/asound-spotify.conf"
+[ "$model" = yandexmini ] && [ -r "$HERE/solo/asound-spotify-mini.conf" ] && asound_conf="$HERE/solo/asound-spotify-mini.conf"
+put "$asound_conf" "$SOLO/asound-spotify.conf" 644
 put "$COM/libspotiya-time-shim.so" "$SOLO/lib/libspotiya-time-shim.so" 755
+# Mini 1 firmware has no glib/pcre, its patched libasound aborts in apulse,
+# and the math shim is required for Soloist playback.
+if [ "$model" = yandexmini ] && [ -d "$HERE/solo/mini1" ]; then
+    put "$HERE/solo/mini1/libglib-2.0.so.0.6200.4" "$SOLO/lib/libglib-2.0.so.0.6200.4" 755
+    put "$HERE/solo/mini1/libpcre.so.3.13.3" "$SOLO/lib/libpcre.so.3.13.3" 755
+    put "$HERE/solo/mini1/libasound.so.2.0.0" "$SOLO/lib/libasound.so.2.0.0" 755
+    put "$HERE/solo/mini1/libspotiya-math-shim.so" "$SOLO/lib/libspotiya-math-shim.so" 755
+    act "ln -sfn libglib-2.0.so.0.6200.4 $SOLO/lib/libglib-2.0.so.0"
+    act "ln -sfn libpcre.so.3.13.3 $SOLO/lib/libpcre.so.3"
+    act "ln -sfn libasound.so.2.0.0 $SOLO/lib/libasound.so.2"
+    act "ln -sfn libasound.so.2 $SOLO/lib/libasound.so"
+    if [ -r "$HERE/solo/mini1/alsa-lib/libasound_module_rate_samplerate.so" ]; then
+        act "mkdir -p /usr/lib/alsa-lib $SOLO/lib/alsa-lib"
+        put "$HERE/solo/mini1/alsa-lib/libasound_module_rate_samplerate.so" /usr/lib/alsa-lib/libasound_module_rate_samplerate.so 755
+        put "$HERE/solo/mini1/alsa-lib/libasound_module_rate_samplerate.so" "$SOLO/lib/alsa-lib/libasound_module_rate_samplerate.so" 755
+    fi
+fi
 if [ "$need_solo" = 1 ]; then
     (cd "$WORK/solo" && find . -type f | sed 's#^\./##') | while read -r f; do
         case "$f" in */*) act "mkdir -p '$SOLO/${f%/*}'" ;; esac

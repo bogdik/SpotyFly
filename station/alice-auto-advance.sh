@@ -114,7 +114,7 @@ while :; do
 
     if [ "$uri" != "$played" ]; then
         # Ours, queued for an earlier request: never meant to play any more.
-        if "$RADIO" stale "$uri"; then
+        if [ ! -d "$STATE/search.lock" ] && "$RADIO" stale "$uri"; then
             echo $(( $(date +%s) + 8 )) >"$QUIET"
             "$RADIO" skip >/dev/null 2>&1 || true
             i=0

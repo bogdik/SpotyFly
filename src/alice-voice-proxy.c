@@ -144,6 +144,23 @@ static int get_bytes(const uint8_t *data, size_t len, uint64_t n, const uint8_t 
   return 0;
 }
 
+/* Spoken answer text.  Lite keeps it in AliceState field 14 or 13; Mini 1
+ * firmware stores AliceState.vins_response as field 3.  Both put the phrase
+ * in sub-field 1.  Idle Mini 1 frames carry vins_response too, but without
+ * that text, so a missing sub-field is simply "no answer yet". */
+static int alice_output_speech(const uint8_t *wrap, size_t wrap_len,
+                               const uint8_t **tts, size_t *tts_len) {
+  static const uint64_t fields[] = {14, 13, 3};
+  for (size_t i = 0; i < sizeof fields / sizeof fields[0]; i++) {
+    const uint8_t *an = NULL;
+    size_t an_len = 0;
+    if (get_bytes(wrap, wrap_len, fields[i], &an, &an_len) != 0) continue;
+    if (get_bytes(an, an_len, 1, tts, tts_len) != 0) continue;
+    if (*tts_len > 7 && *tts_len < 400 && (*tts)[0] != '{') return 0;
+  }
+  return -1;
+}
+
 static void put_var(uint8_t **p, uint64_t v) {
   while (v >= 128) {
     *(*p)++ = (uint8_t)((v & 127) | 128);
@@ -1838,16 +1855,24 @@ static volatile int mute_level = -1;         /* Master level to restore; -1 = no
 static pthread_mutex_t mixer_mu = PTHREAD_MUTEX_INITIALIZER;
 static int mixer_fd = -1;
 
-static int mixer_info(const char *ctl, struct snd_ctl_elem_info *info) {
-  if (mixer_fd < 0) mixer_fd = open("/dev/snd/controlC0", O_RDWR | O_CLOEXEC);
-  if (mixer_fd < 0) return -1;
+static int mixer_info_name(const char *name, struct snd_ctl_elem_info *info) {
   memset(info, 0, sizeof *info);
   info->id.iface = SNDRV_CTL_ELEM_IFACE_MIXER;
-  snprintf((char *)info->id.name, sizeof info->id.name, "%s Playback Volume", ctl);
+  snprintf((char *)info->id.name, sizeof info->id.name, "%s", name);
   if (ioctl(mixer_fd, SNDRV_CTL_IOCTL_ELEM_INFO, info) < 0) return -1;
   if (info->type != SNDRV_CTL_ELEM_TYPE_INTEGER ||
       info->value.integer.max <= info->value.integer.min) return -1;
   return 0;
+}
+
+static int mixer_info(const char *ctl, struct snd_ctl_elem_info *info) {
+  char name[64];
+  if (mixer_fd < 0) mixer_fd = open("/dev/snd/controlC0", O_RDWR | O_CLOEXEC);
+  if (mixer_fd < 0) return -1;
+  /* Lite softvol is "Master Playback Volume"; Mini 1 hardware Master is "Master". */
+  snprintf(name, sizeof name, "%s Playback Volume", ctl);
+  if (mixer_info_name(name, info) == 0) return 0;
+  return mixer_info_name(ctl, info);
 }
 
 static int read_mixer_pct(const char *ctl) {
@@ -2056,6 +2081,8 @@ static int is_volume_phrase(const char *low) {
  * search for, so the request-text path and the TTS-announcement fallback never
  * double-fire for the same request. */
 static char cur_dialog[80];
+static char last_dialog[80];     /* Mini 1 drops request_id from SPEAKING frames */
+static int dialog_have_rid;      /* request_id seen since this dialog left IDLE */
 static char last_search_dialog[80];
 
 /* The user's own music request (recognised words reduced to a query) and the
@@ -2759,6 +2786,20 @@ static void handle_tts_fallback(const char *tts_in) {
       if (strncmp(title, "\xc2\xab", 2) == 0) title += 2;   /* strip leading « */
       char *tc = strstr(title, "\xc2\xbb");                 /* strip trailing » */
       if (tc) *tc = 0;
+      /* «Artist, «Album», песня «Title»»: the quoted middle name is the album,
+       * not part of the track search. */
+      {
+        char *aq = strstr(rest, "\xc2\xab");
+        if (!aq) aq = strchr(rest, '"');
+        if (aq) {
+          char *comma = aq;
+          while (comma > rest && *comma != ',') comma--;
+          if (*comma == ',') {
+            while (comma > rest && (comma[-1] == ' ' || comma[-1] == ',')) comma--;
+            *comma = 0;
+          }
+        }
+      }
       if (want_artist && *rest) snprintf(query, sizeof query, "@artist %s", rest);
       else if (want_artist) snprintf(query, sizeof query, "%s", pending);  /* no artist named */
       else if (album_kind)
@@ -2801,14 +2842,34 @@ static void handle_frame(uint8_t *data, size_t len) {
       pthread_mutex_lock(&music_mu);   /* shared with the announcement-grace timer */
       uint64_t activity = 0;
       get_number(wrap, wrap_len, 1, &activity);
-      /* dialog id (field 7) for de-duplication between the two query sources */
+      /* dialog id (field 7) for de-duplication between the two query sources.
+       * Mini 1 puts request_id on LISTENING and omits it while SPEAKING; a text
+       * request can jump straight to SPEAKING with only event_source.id.
+       * The "Включаю …" fallback refuses an empty dialog, so fill one in. */
       const uint8_t *dlg_b = NULL;
       size_t dlg_len = 0;
       cur_dialog[0] = 0;
-      if (get_bytes(wrap, wrap_len, 7, &dlg_b, &dlg_len) == 0 && dlg_len < sizeof cur_dialog) {
+      if (get_bytes(wrap, wrap_len, 7, &dlg_b, &dlg_len) == 0 && dlg_len > 0 &&
+          dlg_len < sizeof cur_dialog) {
         memcpy(cur_dialog, dlg_b, dlg_len);
         cur_dialog[dlg_len] = 0;
+        snprintf(last_dialog, sizeof last_dialog, "%s", cur_dialog);
+        if (activity != 0) dialog_have_rid = 1;
+      } else if (dialog_have_rid && last_dialog[0]) {
+        snprintf(cur_dialog, sizeof cur_dialog, "%s", last_dialog);
+      } else {
+        const uint8_t *src = NULL;
+        size_t src_len = 0;
+        const uint8_t *eid = NULL;
+        size_t eid_len = 0;
+        if (get_bytes(wrap, wrap_len, 10, &src, &src_len) == 0 &&
+            get_bytes(src, src_len, 4, &eid, &eid_len) == 0 &&
+            eid_len > 0 && eid_len < sizeof cur_dialog) {
+          memcpy(cur_dialog, eid, eid_len);
+          cur_dialog[eid_len] = 0;
+        }
       }
+      if (activity == 0) dialog_have_rid = 0;
       /* Music ducking.  After our own "повтори за мной" reply Alice opens a
        * follow-up listen (~5 s): nobody is talking to her, so no duck. */
       alice_raw_act = (int)activity;
@@ -2832,17 +2893,12 @@ static void handle_frame(uint8_t *data, size_t len) {
         listen_text[0] = 0;
       }
       /* Fallback: recover the query from Alice's spoken "Включаю …" confirmation
-       * (AliceState field 14 or 13 -> sub-field 1) when the request text never
-       * reached us.  Only once the dialog is speaking/committed. */
+       * when the request text never reached us.  Only once the dialog is
+       * speaking/committed. */
       if (activity == 2 || activity == 3) {
-        const uint8_t *an = NULL;
-        size_t an_len = 0;
         const uint8_t *tts = NULL;
         size_t tts_len = 0;
-        if ((get_bytes(wrap, wrap_len, 14, &an, &an_len) == 0 ||
-             get_bytes(wrap, wrap_len, 13, &an, &an_len) == 0) &&
-            get_bytes(an, an_len, 1, &tts, &tts_len) == 0 &&
-            tts_len > 7 && tts_len < 400) {
+        if (alice_output_speech(wrap, wrap_len, &tts, &tts_len) == 0) {
           char tt[420];
           memcpy(tt, tts, tts_len);
           tt[tts_len] = 0;
