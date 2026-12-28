@@ -28,7 +28,13 @@ while :; do
   pos=$(printf '%s' "$now" | sed -n 's/.*"position_ms":\([0-9]*\).*/\1/p' | head -1)
   # What you actually hear is the ALSA "Master" softvol (Alice's volume); Soloist's
   # own "volume" is just the Spotify Connect level and differs from it.
-  vol=$(amixer get Master 2>/dev/null | sed -n 's/.*Playback [0-9]* \[\([0-9]*\)%\].*/\1/p' | head -1)
+  if command -v amixer >/dev/null 2>&1 && amixer get Master >/dev/null 2>&1; then
+    vol=$(amixer get Master 2>/dev/null | sed -n 's/.*\[\([0-9][0-9]*\)%\].*/\1/p' | head -1)
+  elif [ -x /system/workdir/bin/amixer ]; then
+    vol=$(LD_LIBRARY_PATH=/system/vendor/quasar/libs /system/workdir/bin/amixer get Master 2>/dev/null | sed -n 's/.*\[\([0-9][0-9]*\)%\].*/\1/p' | head -1)
+  else
+    vol=""
+  fi
   [ -n "$vol" ] || vol=$(printf '%s' "$now" | sed -n 's/.*"volume":\([0-9]*\).*/\1/p' | head -1)
   next=$(printf '%s\n' "$queue" | sed -n '1s/^[0-9. ]*\[queue\] //p')
   # nothing queued yet (the radio queues 10 s before the end): its next pick

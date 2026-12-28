@@ -28,6 +28,8 @@ INTERVAL=10          # seconds between checks
 DEAD_AFTER=6         # unanswered checks (60 s) before a running soloist is restarted
 MIN_RESTART_GAP=60   # never restart more often than this (loop guard)
 REQ=/tmp/soloist-restart-request   # its text = the reason
+mini1=0
+[ ! -r "$BASE/alice-mini1-recovery.sh" ] || . "$BASE/alice-mini1-recovery.sh"
 
 up() { cut -d. -f1 /proc/uptime; }
 log() { echo "$(date +%H:%M:%S) [$(up)s] $*" >>"$LOG"; }
@@ -77,6 +79,13 @@ clean_dmix() {
 
 restart() { # $1 = reason
     log "restart: $1 (was active=$was_active status=$was_status)"
+    if [ "$mini1" = 1 ]; then
+        mini_reset
+        # One bounded, private snapshot in RAM. The launcher truncates SLOG.
+        (umask 077
+         tail -c 16384 "$SLOG" 2>/dev/null | tail -40 |
+             grep -viE 'spak_|token|api.key|logged in as|://|password|authorization|device_id' > /tmp/soloist-last-restart.log)
+    fi
     p=$(cat "$PID" 2>/dev/null)
     case "$p" in
         ''|*[!0-9]*) ;;
@@ -150,7 +159,11 @@ while :; do
         s=$(printf '%s' "$now" | sed -n 's/.*"status":"\([a-z]*\)".*/\1/p' | head -1)
         [ -n "$a" ] && was_active=$a
         [ -n "$s" ] && was_status=$s
-        continue
+        if [ "$mini1" = 1 ] && mini_stuck; then
+            reason="track still frozen after soft recovery"
+        else
+            continue
+        fi
     else
         silent=$((silent + 1))
         [ "$silent" -ge "$DEAD_AFTER" ] || continue

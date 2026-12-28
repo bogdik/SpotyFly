@@ -10,7 +10,8 @@
 #   * unsticks the player when a track ends but Soloist stalls ("buffering",
 #     position frozen, or "playing" on past the end) instead of moving on ->
 #     "залипает при окончании";
-#   * restarts Soloist when a track stays at 0:00: on Mini 1 (2026-12-28) the
+#   * restarts Soloist when a track stays at 0:00 (Mini 1 delegates this to
+#     the keeper instead). On Mini 1 (2026-12-28) the
 #     player answered and even changed tracks, but the position never moved and
 #     play/next did not revive it.  The end-of-track stall check does not see
 #     a freeze at the start;
@@ -42,6 +43,33 @@ KICK=/tmp/soloist-restart-request   # alice-soloist-keeper.sh restarts soloist
 KICK_GAP=300      # s: at most one such restart this often
 NETCONF=$STATE/net.conf  # PROXY= (monitor ⚙), soloist's way out (run.sh ALL_PROXY)
 JOURNAL=/tmp/alice-voice-journal.log
+mini1=0
+RECOVERY=/data/opt/spotify-connect/alice-mini1-recovery.sh
+[ ! -r "$RECOVERY" ] || . "$RECOVERY"
+
+# Mini 1 can stop at the requested track, paused at zero, when next runs
+# before the new artist's pool is ready. Only resume the landing immediately
+# following our own stale skip, never a pause seen by the regular poller.
+resume_landing() (
+    REQ=$KICK
+    [ -n "$skip_gen" ] && [ -s "$SRC" ] || return 0
+    case "$status" in playing|buffering) ;; *) return 0 ;; esac
+    printf '%s' "$now" | grep -qF '"is_active":true' || return 0
+    mini_read "$landing" && [ "$m_uri" != "$uri" ] &&
+        [ "$m_status" = paused ] && [ "$m_pos" = 0 ] || return 0
+    # A phone queue item, album or playlist is not this single-track request.
+    target=$m_uri
+    printf '%s' "$landing" | grep -qF "\"context\":{\"uri\":\"$target\"" || return 0
+    check=$("$R" ctl now --json -D "$SOLO_DATA" 2>/dev/null) || return 0
+    mini_read "$check" && [ "$m_uri" = "$target" ] &&
+        [ "$m_status" = paused ] && [ "$m_pos" = 0 ] &&
+        printf '%s' "$check" | grep -qF "\"context\":{\"uri\":\"$target\"" &&
+        [ "$(cat "$STATE/radio-gen" 2>/dev/null)" = "$skip_gen" ] &&
+        [ $(( $(cut -d. -f1 /proc/uptime) - skip_time )) -le 5 ] || return 0
+    if "$R" ctl play -D "$SOLO_DATA" >/dev/null 2>&1; then
+        printf '%s\tplay\tпосле пропуска старой очереди снята пауза на 0:00\n' "$(date +%s)" >>"$JOURNAL"
+    fi
+)
 
 record_history() { # $1=uri ; append unless it's already the last line
     case "$1" in spotify:track:[A-Za-z0-9]*) ;; *) return;; esac
@@ -120,15 +148,25 @@ while :; do
     if [ "$uri" != "$played" ]; then
         # Ours, queued for an earlier request: never meant to play any more.
         if [ ! -d "$STATE/search.lock" ] && "$RADIO" stale "$uri"; then
+            if [ "$mini1" = 1 ]; then
+                skip_gen=$(cat "$STATE/radio-gen" 2>/dev/null)
+                skip_time=$(cut -d. -f1 /proc/uptime)
+            fi
             echo $(( $(date +%s) + 8 )) >"$QUIET"
-            "$RADIO" skip >/dev/null 2>&1 || true
+            skipped=0
+            "$RADIO" skip >/dev/null 2>&1 && skipped=1
             i=0
             while [ "$i" -lt 12 ]; do
                 usleep 250000 2>/dev/null || sleep 1
-                [ "$($R ctl now --json -D "$SOLO_DATA" 2>/dev/null | sed -n 's/.*"item":{"uri":"\(spotify:track:[A-Za-z0-9]*\)".*/\1/p' | head -1)" != "$uri" ] && break
+                landing=$($R ctl now --json -D "$SOLO_DATA" 2>/dev/null)
+                next_uri=$(printf '%s' "$landing" | sed -n 's/.*"item":{"uri":"\(spotify:track:[A-Za-z0-9]*\)".*/\1/p' | head -1)
+                if [ "$next_uri" != "$uri" ]; then
+                    [ "$mini1" = 1 ] && [ -z "$next_uri" ] || break
+                fi
                 i=$((i + 1))
             done
             rm -f "$QUIET"
+            if [ "$mini1" = 1 ] && [ "$skipped" = 1 ]; then resume_landing; fi
             continue
         fi
         # (#7) record each track that starts playing.  Position 0 is not a start:
@@ -171,7 +209,7 @@ while :; do
     fi
     # Freeze at the start: status is playing/buffering, position stays 0.
     # play and next leave it there; the keeper restart brings the stream back.
-    if [ "$status" != paused ] && [ "$uri" = "$stall_uri" ] && [ "$pos" = "$last_pos" ] \
+    if [ "$mini1" = 0 ] && [ "$status" != paused ] && [ "$uri" = "$stall_uri" ] && [ "$pos" = "$last_pos" ] \
        && [ "$pos" -lt 2000 ] && [ ! -d "$STATE/search.lock" ]; then
         startstall=$((startstall + 1))
     else

@@ -506,8 +506,10 @@ else
     /data/opt/solo/run.sh ctl activate -D "$SOLO_DATA" >/dev/null 2>&1 || true
     /data/opt/solo/run.sh ctl play "$first" -D "$SOLO_DATA" >/dev/null
     # A stale-queue skip can land on this URI already paused: start it again.
-    # buffering at 0:00 is not a start: a wedged Soloist stays there, and only a
-    # restart moves the position (Mini 1, 2026-12-28).
+    # On Mini 1 leave buffering to the keeper. Only retry a paused start once.
+    mini1=0
+    RECOVERY=/data/opt/spotify-connect/alice-mini1-recovery.sh
+    [ ! -r "$RECOVERY" ] || . "$RECOVERY"
     i=0
     while [ "$i" -lt 16 ]; do
         now=$(/data/opt/solo/run.sh ctl now --json -D "$SOLO_DATA" 2>/dev/null || printf '{}')
@@ -515,11 +517,19 @@ else
         pos=$(printf '%s' "$now" | sed -n 's/.*"position_ms":\([0-9]*\).*/\1/p' | head -1)
         case "${pos:-0}" in *[!0-9]*|'') pos=0 ;; esac
         [ "$st" = playing ] && [ "$pos" -gt 0 ] && break
+        if [ "$mini1" = 1 ]; then
+            if [ "$st" = paused ] && [ "$pos" = 0 ] &&
+               printf '%s' "$now" | grep -qF "\"item\":{\"uri\":\"$first\"" &&
+               printf '%s' "$now" | grep -qF '"is_active":true'; then
+                /data/opt/solo/run.sh ctl play -D "$SOLO_DATA" >/dev/null 2>&1 || true
+            fi
+            break
+        fi
         /data/opt/solo/run.sh ctl play -D "$SOLO_DATA" >/dev/null 2>&1 || true
         i=$((i + 1))
         usleep 500000 2>/dev/null || sleep 1
     done
-    if [ "$pos" -le 0 ]; then
+    if [ "$mini1" = 0 ] && [ "$pos" -le 0 ]; then
         echo "search: track stuck at start" >/tmp/soloist-restart-request
     fi
     if [ -n "${SEARCH_NOT:-}" ]; then       # the artist of THAT track, not the first result's

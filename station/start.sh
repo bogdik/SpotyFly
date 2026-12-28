@@ -20,7 +20,15 @@ echo 0 >/proc/sys/debug/exception-trace 2>/dev/null || true
 # audio then browns out the 5 V supply (cold reboot).  Must run before anything
 # can make a sound; it exits by itself once the boot window is over.
 if [ -x "$SPOTIFY_DIR/alice-volume-guard.sh" ]; then
+    rm -f /tmp/alice-volume-guard.ready
     nohup setsid "$SPOTIFY_DIR/alice-volume-guard.sh" </dev/null >/dev/null 2>&1 &
+    # Soloist must not be the process that creates the Spotify softvol: the
+    # creator keeps that control locked, and then volume keys cannot change the music.
+    i=0
+    while [ ! -e /tmp/alice-volume-guard.ready ] && [ "$i" -lt 120 ]; do
+        usleep 250000 2>/dev/null || sleep 1
+        i=$((i + 1))
+    done
 fi
 
 proxy_running() {
