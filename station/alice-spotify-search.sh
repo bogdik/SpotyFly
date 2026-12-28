@@ -506,14 +506,22 @@ else
     /data/opt/solo/run.sh ctl activate -D "$SOLO_DATA" >/dev/null 2>&1 || true
     /data/opt/solo/run.sh ctl play "$first" -D "$SOLO_DATA" >/dev/null
     # A stale-queue skip can land on this URI already paused: start it again.
+    # buffering at 0:00 is not a start: a wedged Soloist stays there, and only a
+    # restart moves the position (Mini 1, 2026-12-28).
     i=0
-    while [ "$i" -lt 8 ]; do
-        st=$(/data/opt/solo/run.sh ctl now --json -D "$SOLO_DATA" 2>/dev/null | sed -n 's/.*"status":"\([a-z]*\)".*/\1/p' | head -1)
-        case "$st" in playing|buffering) break ;; esac
+    while [ "$i" -lt 16 ]; do
+        now=$(/data/opt/solo/run.sh ctl now --json -D "$SOLO_DATA" 2>/dev/null || printf '{}')
+        st=$(printf '%s' "$now" | sed -n 's/.*"status":"\([a-z]*\)".*/\1/p' | head -1)
+        pos=$(printf '%s' "$now" | sed -n 's/.*"position_ms":\([0-9]*\).*/\1/p' | head -1)
+        case "${pos:-0}" in *[!0-9]*|'') pos=0 ;; esac
+        [ "$st" = playing ] && [ "$pos" -gt 0 ] && break
         /data/opt/solo/run.sh ctl play -D "$SOLO_DATA" >/dev/null 2>&1 || true
         i=$((i + 1))
-        usleep 250000 2>/dev/null || sleep 1
+        usleep 500000 2>/dev/null || sleep 1
     done
+    if [ "$pos" -le 0 ]; then
+        echo "search: track stuck at start" >/tmp/soloist-restart-request
+    fi
     if [ -n "${SEARCH_NOT:-}" ]; then       # the artist of THAT track, not the first result's
         main=$(spotify_request -H "Authorization: Bearer $access" \
             "https://api.spotify.com/v1/tracks/${first#spotify:track:}?market=$MARKET" 2>/dev/null | "$RADIO" main-artist)

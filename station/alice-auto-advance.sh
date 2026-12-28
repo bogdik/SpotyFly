@@ -10,6 +10,10 @@
 #   * unsticks the player when a track ends but Soloist stalls ("buffering",
 #     position frozen, or "playing" on past the end) instead of moving on ->
 #     "залипает при окончании";
+#   * restarts Soloist when a track stays at 0:00: on Mini 1 (2026-12-28) the
+#     player answered and even changed tracks, but the position never moved and
+#     play/next did not revive it.  The end-of-track stall check does not see
+#     a freeze at the start;
 #   * revives a "ghost" play: Soloist says "playing" with no track and the
 #     position running on (2026-11-15: a ctl play it could not load -> 3 h of
 #     silence, «Продолжи» did nothing) -> that track counts as played, next one;
@@ -30,6 +34,7 @@ QUIET=/tmp/soloist-draining   # alice-voice-proxy holds the music at 0 while set
 TOPUP_MS=10000    # queue the next tracks this long before the end
 NEAR_MS=12000     # within this of the end counts as "the end"
 STALL_TICKS=3     # frozen position for this many polls => stuck -> force next
+START_TICKS=8     # frozen at 0:00 for this many polls => Soloist restart
 OVERRUN_MS=4000   # "playing" this far past the track's end counts as stuck too
 GHOST_TICKS=8     # "playing" with no track this many polls => it never loaded
 GHOST_SLOW=25     # after three such tries: retry this often (~1 min)
@@ -49,7 +54,7 @@ record_history() { # $1=uri ; append unless it's already the last line
 title_of() { sed 's/"identity":{"name":"/\n"identity":{"name":"/g' | sed -n '2s/.*"name":"\([^"]*\)".*/\1/p'; }
 artist_of() { sed -n 's/.*"creators":\[{"entity":{"uri":"spotify:artist:[A-Za-z0-9]*","entity_type":"artist","decorations":{"identity":{"name":"\([^"]*\)".*/\1/p'; }
 
-played=""; last_pos=-1; last_status=""; last_dur=0; stall=0; stall_uri=""; bl_uri=""; bl_tries=0; topped=""
+played=""; last_pos=-1; last_status=""; last_dur=0; stall=0; startstall=0; stall_uri=""; bl_uri=""; bl_tries=0; topped=""
 ghost=0; ghost_tries=0; kicked=-100000
 while :; do
     sleep 2
@@ -126,16 +131,21 @@ while :; do
             rm -f "$QUIET"
             continue
         fi
-        # (#7) record each track that starts playing.
-        record_history "$uri"
-        "$RADIO" played "$uri" "$(printf '%s' "$now" | title_of)" "$(printf '%s' "$now" | artist_of)"
-        played="$uri"; topped=""
-        if [ -s "$SRC" ]; then
-            ctx=$(printf '%s' "$now" | sed -n 's/.*"context":{"uri":"[^"]*","entity_type":"\([a-z]*\)".*/\1/p' | head -1)
-            case "$ctx" in
-                ''|track) "$RADIO" refill </dev/null >/dev/null 2>&1 & ;;    # stock up while it plays
-                *) "$RADIO" stop "телефон включил $ctx" ;;
-            esac
+        # (#7) record each track that starts playing.  Position 0 is not a start:
+        # a wedged player can sit there while the status already says playing.
+        if [ "$pos" -le 0 ]; then
+            :
+        else
+            record_history "$uri"
+            "$RADIO" played "$uri" "$(printf '%s' "$now" | title_of)" "$(printf '%s' "$now" | artist_of)"
+            played="$uri"; topped=""
+            if [ -s "$SRC" ]; then
+                ctx=$(printf '%s' "$now" | sed -n 's/.*"context":{"uri":"[^"]*","entity_type":"\([a-z]*\)".*/\1/p' | head -1)
+                case "$ctx" in
+                    ''|track) "$RADIO" refill </dev/null >/dev/null 2>&1 & ;;    # stock up while it plays
+                    *) "$RADIO" stop "телефон включил $ctx" ;;
+                esac
+            fi
         fi
     fi
 
@@ -158,6 +168,27 @@ while :; do
         [ -s "$SRC" ] && [ "$topped" != "$uri" ] && "$RADIO" topup
         "$RADIO" skip >/dev/null 2>&1 || true
         stall=0
+    fi
+    # Freeze at the start: status is playing/buffering, position stays 0.
+    # play and next leave it there; the keeper restart brings the stream back.
+    if [ "$status" != paused ] && [ "$uri" = "$stall_uri" ] && [ "$pos" = "$last_pos" ] \
+       && [ "$pos" -lt 2000 ] && [ ! -d "$STATE/search.lock" ]; then
+        startstall=$((startstall + 1))
+    else
+        startstall=0
+    fi
+    if [ "$startstall" -ge "$START_TICKS" ]; then
+        "$R" ctl play -D "$SOLO_DATA" >/dev/null 2>&1 || true
+        sleep 3
+        pos2=$("$R" ctl now --json -D "$SOLO_DATA" 2>/dev/null | sed -n 's/.*"position_ms":\([0-9]*\).*/\1/p' | head -1)
+        case "${pos2:-0}" in *[!0-9]*|'') pos2=0 ;; esac
+        if [ "$pos2" -lt 2000 ] \
+           && [ $(( $(cut -d. -f1 /proc/uptime) - kicked )) -ge "$KICK_GAP" ]; then
+            kicked=$(cut -d. -f1 /proc/uptime)
+            echo "track stuck at start" >"$KICK"
+            printf '%s\tplay\tтрек не стартовал — перезапускаю Spotify\n' "$(date +%s)" >>"$JOURNAL" 2>/dev/null || true
+        fi
+        startstall=0
     fi
     stall_uri="$uri"; last_pos="$pos"; last_status="$status"; last_dur="$dur"
 
